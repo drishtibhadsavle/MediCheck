@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Obesity Risk Assessment - MediCheck</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='chatbot.css') }}">
+    <script>
+        // Google Translate Integration
+        let googleTranslateElementInitCalled = false;
+
+        function googleTranslateElementInit() {
+            if (googleTranslateElementInitCalled) return;
+            googleTranslateElementInitCalled = true;
+            
+            new google.translate.TranslateElement({
+                pageLanguage: 'en',
+                includedLanguages: 'en,es,fr,de,it,pt,ru,zh,ja,ko,ar,hi,ta,te,bn,ml,mr,gu',
+                layout: google.translate.TranslateElement.InlineLayout.SIMPLE,
+                autoDisplay: false
+            }, 'google_translate_element');
+        }
+
+        function loadGoogleTranslate() {
+            if (document.getElementById('google_translate_script')) return;
+            
+            const script = document.createElement('script');
+            script.id = 'google_translate_script';
+            script.type = 'text/javascript';
+            script.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+            document.body.appendChild(script);
+        }
+
+        function changeLanguage(langCode) {
+            let retries = 0;
+            const maxRetries = 10;
+            const interval = setInterval(() => {
+                const selectElement = document.querySelector('.goog-te-combo');
+                if (selectElement) {
+                    selectElement.value = langCode;
+                    selectElement.dispatchEvent(new Event('change'));
+                    localStorage.setItem('selectedLanguage', langCode);
+                    clearInterval(interval);
+                    console.log('Language changed to:', langCode);
+                } else {
+                    retries++;
+                    if (retries >= maxRetries) {
+                        clearInterval(interval);
+                        console.error('Failed to find Google Translate element');
+                    }
+                }
+            }, 500);
+        }
+
+        function getSavedLanguage() {
+            return localStorage.getItem('selectedLanguage') || 'en';
+        }
+
+        function initTranslation() {
+            loadGoogleTranslate();
+            setTimeout(() => {
+                const savedLang = getSavedLanguage();
+                if (savedLang !== 'en') {
+                    console.log('Applying saved language:', savedLang);
+                    changeLanguage(savedLang);
+                }
+            }, 2000);
+        }
+
+        function hideGoogleTranslateWidget() {
+            const style = document.createElement('style');
+            style.innerHTML = `
+                .goog-te-banner-frame.skiptranslate { display: none !important; }
+                body { top: 0px !important; }
+                
+                #google_translate_element {
+                    position: fixed !important;
+                    top: -9999px !important;
+                    left: -9999px !important;
+                    visibility: visible !important;
+                }
+                
+                .goog-te-gadget {
+                    font-family: inherit !important;
+                    font-size: inherit !important;
+                }
+                
+                .goog-te-gadget .goog-te-combo {
+                    margin: 0 !important;
+                    padding: 8px 12px !important;
+                    border: 1px solid #d1d5db !important;
+                    border-radius: 8px !important;
+                    font-size: 14px !important;
+                    background: white !important;
+                    color: #374151 !important;
+                    min-width: 150px !important;
+                }
+            `;
+            document.head.appendChild(style);
+        }
+
+        function createLanguageSelector() {
+            const languages = [
+                { code: 'en', name: 'English' },
+                { code: 'hi', name: 'Hindi' },
+                { code: 'mr', name: 'Marathi' },
+                { code: 'gu', name: 'Gujarati' },
+                { code: 'bn', name: 'Bengali' },
+                { code: 'ta', name: 'Tamil' },
+                { code: 'te', name: 'Telugu' },
+                { code: 'ml', name: 'Malayalam' },
+                { code: 'es', name: 'Spanish' },
+                { code: 'fr', name: 'French' },
+                { code: 'de', name: 'German' },
+                { code: 'ja', name: 'Japanese' },
+                { code: 'ko', name: 'Korean' },
+                { code: 'ar', name: 'Arabic' },
+                { code: 'ru', name: 'Russian' },
+                { code: 'zh', name: 'Chinese' }
+            ];
+
+            const savedLang = getSavedLanguage();
+
+            return `
+                <div class="relative">
+                    <select id="languageSelect" onchange="changeLanguage(this.value)" 
+                            class="appearance-none bg-white border border-gray-300 rounded-lg px-4 py-2 pr-8 text-sm font-medium text-gray-700 hover:border-purple-500 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent cursor-pointer">
+                        ${languages.map(lang => `
+                            <option value="${lang.code}" ${savedLang === lang.code ? 'selected' : ''}>${lang.name}</option>
+                        `).join('')}
+                    </select>
+                    <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-gray-700">
+                        <i data-lucide="globe" class="w-4 h-4"></i>
+                    </div>
+                </div>
+            `;
+        }
+    </script>
+    <style>
+        .test-card {
+            transition: all 0.3s ease;
+        }
+        
+        .test-input {
+            transition: all 0.2s ease;
+        }
+        
+        .test-input:focus {
+            transform: scale(1.02);
+        }
+        
+        @keyframes fadeInUp {
+            from {
+                opacity: 0;
+                transform: translateY(20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        
+        .animate-fadeInUp {
+            animation: fadeInUp 0.5s ease-out;
+        }
+    </style>
+</head>
+<body class="bg-gradient-to-br from-gray-50 to-gray-100 min-h-screen">
+    <!-- Header -->
+    <header class="bg-white shadow-lg sticky top-0 z-40">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between items-center h-20">
+                <div class="flex items-center space-x-4">
+                    <div class="w-12 h-12 bg-gradient-to-r from-orange-500 to-red-500 rounded-xl flex items-center justify-center">
+                        <i data-lucide="activity" class="w-7 h-7 text-white"></i>
+                    </div>
+                    <div>
+                        <h1 class="text-2xl font-bold text-gray-900">MediCheck</h1>
+                        <p class="text-sm text-gray-600">Obesity Risk Assessment</p>
+                    </div>
+                </div>
+                
+                <div class="flex items-center space-x-4">
+                    <!-- Language Selector -->
+                    <div id="languageSelector"></div>
+                    
+                    <a href="/specialized-tests" class="text-gray-600 hover:text-gray-900 font-medium transition">
+                        <i data-lucide="arrow-left" class="w-5 h-5 inline mr-1"></i>
+                        Back to Tests
+                    </a>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+        <!-- Obesity Test Card -->
+        <div class="test-card bg-white rounded-3xl shadow-2xl p-8 animate-fadeInUp">
+            <div class="flex items-center mb-6">
+                <div class="w-16 h-16 bg-gradient-to-r from-orange-500 to-red-500 rounded-2xl flex items-center justify-center mr-4">
+                    <i data-lucide="activity" class="w-8 h-8 text-white"></i>
+                </div>
+                <div>
+                    <h3 class="text-2xl font-bold text-gray-900">Obesity Risk Assessment</h3>
+                    <p class="text-sm text-gray-600">AI-powered obesity risk evaluation</p>
+                </div>
+            </div>
+            
+            <div class="bg-gradient-to-r from-orange-50 to-red-50 rounded-2xl p-6 mb-6">
+                <h4 class="font-semibold text-gray-900 mb-4 flex items-center">
+                    <i data-lucide="info" class="w-5 h-5 mr-2 text-orange-600"></i>
+                    About This Test
+                </h4>
+                <p class="text-sm text-gray-700 leading-relaxed">
+                    This test evaluates your risk of obesity based on various health parameters including BMI, lifestyle factors, and medical history. Our AI model analyzes your inputs to provide personalized risk assessment and recommendations.
+                </p>
+            </div>
+            
+            <div class="space-y-6 mb-6">
+                <!-- Section 1: Basic Information -->
+                <div class="bg-gradient-to-r from-orange-50 to-red-50 rounded-2xl p-6">
+                    <h4 class="font-bold text-gray-900 mb-4 flex items-center">
+                        <span class="w-8 h-8 bg-orange-600 text-white rounded-full flex items-center justify-center mr-3 text-sm font-bold">1</span>
+                        Basic Information
+                    </h4>
+                    
+                    <div class="grid grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Age (in years)</label>
+                            <input type="number" id="obesity-age" placeholder="Enter age" 
+                                   class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Gender</label>
+                            <select id="obesity-gender" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select gender</option>
+                                <option value="male">Male</option>
+                                <option value="female">Female</option>
+                                <option value="other">Other</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Height (in cm)</label>
+                            <input type="number" id="obesity-height" placeholder="Enter height" 
+                                   class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Weight (in kg)</label>
+                            <input type="number" id="obesity-weight" placeholder="Enter weight" 
+                                   class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                        </div>
+                    </div>
+                    
+                    <div class="mt-4 p-3 bg-blue-50 rounded-xl border border-blue-200">
+                        <p class="text-sm text-blue-700 flex items-center">
+                            <i data-lucide="info" class="w-4 h-4 mr-2"></i>
+                            BMI will be calculated automatically from height & weight
+                        </p>
+                    </div>
+                </div>
+                
+                <!-- Section 2: Eating Habits -->
+                <div class="bg-white border-2 border-gray-100 rounded-2xl p-6">
+                    <h4 class="font-bold text-gray-900 mb-4 flex items-center">
+                        <span class="w-8 h-8 bg-orange-600 text-white rounded-full flex items-center justify-center mr-3 text-sm font-bold">2</span>
+                        Eating Habits
+                    </h4>
+                    
+                    <div class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">How often do you eat high-calorie food (fried, sweets, junk food)?</label>
+                            <select id="obesity-q2-1" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="never">Never</option>
+                                <option value="sometimes">Sometimes</option>
+                                <option value="frequently">Frequently</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">How many main meals do you eat per day?</label>
+                            <select id="obesity-q2-2" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="1">1</option>
+                                <option value="2">2</option>
+                                <option value="3">3</option>
+                                <option value="more">More than 3</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Do you eat vegetables daily?</label>
+                            <div class="flex space-x-4">
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q2-3" value="yes" class="text-orange-600 focus:ring-orange-500">
+                                    <span>Yes</span>
+                                </label>
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q2-3" value="no" class="text-orange-600 focus:ring-orange-500">
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Do you consume food between meals (snacks)?</label>
+                            <div class="flex space-x-4">
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q2-4" value="yes" class="text-orange-600 focus:ring-orange-500">
+                                    <span>Yes</span>
+                                </label>
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q2-4" value="no" class="text-orange-600 focus:ring-orange-500">
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">How often do you consume fast food?</label>
+                            <select id="obesity-q2-5" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="never">Never</option>
+                                <option value="occasionally">Occasionally</option>
+                                <option value="often">Often</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Do you drink sugary beverages (soft drinks, packaged juices)?</label>
+                            <select id="obesity-q2-6" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="no">No</option>
+                                <option value="sometimes">Sometimes</option>
+                                <option value="daily">Daily</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Section 3: Physical Activity -->
+                <div class="bg-white border-2 border-gray-100 rounded-2xl p-6">
+                    <h4 class="font-bold text-gray-900 mb-4 flex items-center">
+                        <span class="w-8 h-8 bg-orange-600 text-white rounded-full flex items-center justify-center mr-3 text-sm font-bold">3</span>
+                        Physical Activity
+                    </h4>
+                    
+                    <div class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Do you perform physical activity or exercise regularly?</label>
+                            <div class="flex space-x-4">
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q3-1" value="yes" class="text-orange-600 focus:ring-orange-500">
+                                    <span>Yes</span>
+                                </label>
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q3-1" value="no" class="text-orange-600 focus:ring-orange-500">
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">How many days per week do you exercise?</label>
+                            <select id="obesity-q3-2" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="0">0</option>
+                                <option value="1-2">1-2</option>
+                                <option value="3-4">3-4</option>
+                                <option value="5-7">5-7</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Average exercise duration per day</label>
+                            <select id="obesity-q3-3" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="less-30">Less than 30 minutes</option>
+                                <option value="30-60">30-60 minutes</option>
+                                <option value="more-1">More than 1 hour</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Do you walk or cycle for daily transportation?</label>
+                            <div class="flex space-x-4">
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q3-4" value="yes" class="text-orange-600 focus:ring-orange-500">
+                                    <span>Yes</span>
+                                </label>
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q3-4" value="no" class="text-orange-600 focus:ring-orange-500">
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Section 4: Sedentary Lifestyle -->
+                <div class="bg-white border-2 border-gray-100 rounded-2xl p-6">
+                    <h4 class="font-bold text-gray-900 mb-4 flex items-center">
+                        <span class="w-8 h-8 bg-orange-600 text-white rounded-full flex items-center justify-center mr-3 text-sm font-bold">4</span>
+                        Sedentary Lifestyle
+                    </h4>
+                    
+                    <div class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">How many hours do you sit daily (work/study)?</label>
+                            <select id="obesity-q4-1" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="less-4">Less than 4 hours</option>
+                                <option value="4-6">4-6 hours</option>
+                                <option value="more-6">More than 6 hours</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Screen time per day (mobile/laptop/TV)</label>
+                            <select id="obesity-q4-2" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="less-2">Less than 2 hours</option>
+                                <option value="2-5">2-5 hours</option>
+                                <option value="more-5">More than 5 hours</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Do you watch TV or use mobile while eating?</label>
+                            <div class="flex space-x-4">
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q4-3" value="yes" class="text-orange-600 focus:ring-orange-500">
+                                    <span>Yes</span>
+                                </label>
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q4-3" value="no" class="text-orange-600 focus:ring-orange-500">
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Section 5: Health & Family History -->
+                <div class="bg-white border-2 border-gray-100 rounded-2xl p-6">
+                    <h4 class="font-bold text-gray-900 mb-4 flex items-center">
+                        <span class="w-8 h-8 bg-orange-600 text-white rounded-full flex items-center justify-center mr-3 text-sm font-bold">5</span>
+                        Health & Family History
+                    </h4>
+                    
+                    <div class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Is there a family history of obesity?</label>
+                            <div class="flex space-x-4">
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q5-1" value="yes" class="text-orange-600 focus:ring-orange-500">
+                                    <span>Yes</span>
+                                </label>
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q5-1" value="no" class="text-orange-600 focus:ring-orange-500">
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Do you have any medical condition affecting weight (thyroid, PCOS, etc.)?</label>
+                            <div class="flex space-x-4">
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q5-2" value="yes" class="text-orange-600 focus:ring-orange-500">
+                                    <span>Yes</span>
+                                </label>
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q5-2" value="no" class="text-orange-600 focus:ring-orange-500">
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Are you taking any long-term medication?</label>
+                            <div class="flex space-x-4">
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q5-3" value="yes" class="text-orange-600 focus:ring-orange-500">
+                                    <span>Yes</span>
+                                </label>
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q5-3" value="no" class="text-orange-600 focus:ring-orange-500">
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Section 6: Daily Habits -->
+                <div class="bg-white border-2 border-gray-100 rounded-2xl p-6">
+                    <h4 class="font-bold text-gray-900 mb-4 flex items-center">
+                        <span class="w-8 h-8 bg-orange-600 text-white rounded-full flex items-center justify-center mr-3 text-sm font-bold">6</span>
+                        Daily Habits
+                    </h4>
+                    
+                    <div class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Daily water intake</label>
+                            <select id="obesity-q6-1" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="less-1">Less than 1 liter</option>
+                                <option value="1-2">1-2 liters</option>
+                                <option value="more-2">More than 2 liters</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">How many hours do you sleep daily?</label>
+                            <select id="obesity-q6-2" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="less-6">Less than 6 hours</option>
+                                <option value="6-8">6-8 hours</option>
+                                <option value="more-8">More than 8 hours</option>
+                            </select>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Do you smoke?</label>
+                            <div class="flex space-x-4">
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q6-3" value="yes" class="text-orange-600 focus:ring-orange-500">
+                                    <span>Yes</span>
+                                </label>
+                                <label class="flex items-center space-x-2">
+                                    <input type="radio" name="obesity-q6-3" value="no" class="text-orange-600 focus:ring-orange-500">
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </div>
+                        
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Do you consume alcohol?</label>
+                            <select id="obesity-q6-4" 
+                                    class="test-input w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent">
+                                <option value="">Select option</option>
+                                <option value="never">Never</option>
+                                <option value="occasionally">Occasionally</option>
+                                <option value="often">Often</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <button onclick="runObesityTest()" 
+                    class="w-full bg-gradient-to-r from-orange-500 to-red-500 text-white py-4 rounded-xl font-semibold hover:from-orange-600 hover:to-red-600 transition shadow-lg">
+                <i data-lucide="activity" class="w-5 h-5 inline mr-2"></i>
+                Run Obesity Risk Assessment
+            </button>
+            
+            <!-- Results Section -->
+            <div id="obesity-results" class="hidden mt-6">
+                <div class="bg-gradient-to-r from-orange-50 to-red-50 rounded-2xl p-6 border-2 border-orange-200">
+                    <h4 class="font-bold text-gray-900 mb-4 flex items-center">
+                        <i data-lucide="file-check" class="w-5 h-5 mr-2 text-orange-600"></i>
+                        Assessment Results
+                    </h4>
+                    <div id="obesity-results-content"></div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Notification -->
+    <div id="notification" class="hidden fixed top-24 right-8 z-50 animate-fadeInUp">
+        <div class="bg-white rounded-xl shadow-2xl p-6 border-l-4 max-w-sm">
+            <div class="flex items-start">
+                <div id="notificationIcon"></div>
+                <div class="ml-4">
+                    <h4 id="notificationTitle" class="font-bold text-gray-900"></h4>
+                    <p id="notificationMessage" class="text-gray-600 text-sm mt-1"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Initialize
+        document.addEventListener('DOMContentLoaded', function() {
+            lucide.createIcons();
+            initTranslation();
+            
+            // Initialize language selector
+            const languageSelector = document.getElementById('languageSelector');
+            if (languageSelector) {
+                languageSelector.innerHTML = createLanguageSelector();
+                lucide.createIcons();
+            }
+        });
+
+        function showNotification(title, message, type) {
+            const notification = document.getElementById('notification');
+            const titleEl = document.getElementById('notificationTitle');
+            const messageEl = document.getElementById('notificationMessage');
+            const iconEl = document.getElementById('notificationIcon');
+            
+            titleEl.textContent = title;
+            messageEl.textContent = message;
+            
+            if (type === 'success') {
+                iconEl.innerHTML = '<i data-lucide="check-circle" class="w-6 h-6 text-green-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-green-500 max-w-sm';
+            } else if (type === 'info') {
+                iconEl.innerHTML = '<i data-lucide="info" class="w-6 h-6 text-blue-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-blue-500 max-w-sm';
+            } else if (type === 'warning') {
+                iconEl.innerHTML = '<i data-lucide="alert-triangle" class="w-6 h-6 text-orange-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-orange-500 max-w-sm';
+            } else {
+                iconEl.innerHTML = '<i data-lucide="alert-circle" class="w-6 h-6 text-red-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-red-500 max-w-sm';
+            }
+            
+            notification.classList.remove('hidden');
+            lucide.createIcons();
+            
+            setTimeout(() => {
+                notification.classList.add('hidden');
+            }, 5000);
+        }
+
+        function runObesityTest() {
+            // Section 1: Basic Information
+            const age = document.getElementById('obesity-age').value;
+            const gender = document.getElementById('obesity-gender').value;
+            const height = document.getElementById('obesity-height').value;
+            const weight = document.getElementById('obesity-weight').value;
+            
+            // Section 2: Eating Habits
+            const q2_1 = document.getElementById('obesity-q2-1').value; // High-calorie food
+            const q2_2 = document.getElementById('obesity-q2-2').value; // Main meals per day
+            const q2_3 = document.querySelector('input[name="obesity-q2-3"]:checked')?.value; // Vegetables daily
+            const q2_4 = document.querySelector('input[name="obesity-q2-4"]:checked')?.value; // Snacks between meals
+            const q2_5 = document.getElementById('obesity-q2-5').value; // Fast food
+            const q2_6 = document.getElementById('obesity-q2-6').value; // Sugary beverages
+            
+            // Section 3: Physical Activity
+            const q3_1 = document.querySelector('input[name="obesity-q3-1"]:checked')?.value; // Exercise regularly
+            const q3_2 = document.getElementById('obesity-q3-2').value; // Days per week
+            const q3_3 = document.getElementById('obesity-q3-3').value; // Exercise duration
+            const q3_4 = document.querySelector('input[name="obesity-q3-4"]:checked')?.value; // Walk/cycle for transport
+            
+            // Section 4: Sedentary Lifestyle
+            const q4_1 = document.getElementById('obesity-q4-1').value; // Hours sitting daily
+            const q4_2 = document.getElementById('obesity-q4-2').value; // Screen time
+            const q4_3 = document.querySelector('input[name="obesity-q4-3"]:checked')?.value; // TV/mobile while eating
+            
+            // Section 5: Health & Family History
+            const q5_1 = document.querySelector('input[name="obesity-q5-1"]:checked')?.value; // Family history
+            const q5_2 = document.querySelector('input[name="obesity-q5-2"]:checked')?.value; // Medical conditions
+            const q5_3 = document.querySelector('input[name="obesity-q5-3"]:checked')?.value; // Long-term medication
+            
+            // Section 6: Daily Habits
+            const q6_1 = document.getElementById('obesity-q6-1').value; // Water intake
+            const q6_2 = document.getElementById('obesity-q6-2').value; // Sleep hours
+            const q6_3 = document.querySelector('input[name="obesity-q6-3"]:checked')?.value; // Smoke
+            const q6_4 = document.getElementById('obesity-q6-4').value; // Alcohol
+            
+            // Validation
+            if (!age || !gender || !height || !weight) {
+                showNotification('Missing Information', 'Please fill in age, gender, height, and weight', 'warning');
+                return;
+            }
+            
+            // Calculate BMI
+            const heightInMeters = height / 100;
+            const bmi = weight / (heightInMeters * heightInMeters);
+            
+            // Determine BMI category
+            let bmiCategory = '';
+            let bmiColor = '';
+            if (bmi < 18.5) {
+                bmiCategory = 'Underweight';
+                bmiColor = 'blue';
+            } else if (bmi < 25) {
+                bmiCategory = 'Normal';
+                bmiColor = 'green';
+            } else if (bmi < 30) {
+                bmiCategory = 'Overweight';
+                bmiColor = 'yellow';
+            } else if (bmi < 35) {
+                bmiCategory = 'Obese Class I';
+                bmiColor = 'orange';
+            } else if (bmi < 40) {
+                bmiCategory = 'Obese Class II';
+                bmiColor = 'red';
+            } else {
+                bmiCategory = 'Obese Class III';
+                bmiColor = 'red';
+            }
+            
+            // Calculate risk score based on detailed questionnaire
+            let riskScore = 0;
+            
+            // BMI contribution (0-30 points)
+            if (bmi >= 40) riskScore += 30;
+            else if (bmi >= 35) riskScore += 25;
+            else if (bmi >= 30) riskScore += 20;
+            else if (bmi >= 25) riskScore += 10;
+            
+            // Eating Habits contribution (0-25 points)
+            if (q2_1 === 'frequently') riskScore += 10;
+            else if (q2_1 === 'sometimes') riskScore += 5;
+            
+            if (q2_2 === 'more') riskScore += 8;
+            else if (q2_2 === '1') riskScore += 3;
+            
+            if (q2_3 === 'no') riskScore += 5;
+            
+            if (q2_4 === 'yes') riskScore += 5;
+            
+            if (q2_5 === 'often') riskScore += 8;
+            else if (q2_5 === 'occasionally') riskScore += 3;
+            
+            if (q2_6 === 'daily') riskScore += 8;
+            else if (q2_6 === 'sometimes') riskScore += 3;
+            
+            // Physical Activity contribution (0-20 points)
+            if (q3_1 === 'no') riskScore += 10;
+            
+            if (q3_2 === '0') riskScore += 10;
+            else if (q3_2 === '1-2') riskScore += 5;
+            
+            if (q3_3 === 'less-30') riskScore += 5;
+            else if (q3_3 === 'more-1') riskScore -= 3;
+            
+            if (q3_4 === 'no') riskScore += 5;
+            
+            // Sedentary Lifestyle contribution (0-15 points)
+            if (q4_1 === 'more-6') riskScore += 8;
+            else if (q4_1 === '4-6') riskScore += 4;
+            
+            if (q4_2 === 'more-5') riskScore += 7;
+            else if (q4_2 === '2-5') riskScore += 3;
+            
+            if (q4_3 === 'yes') riskScore += 5;
+            
+            // Health & Family History contribution (0-15 points)
+            if (q5_1 === 'yes') riskScore += 10;
+            
+            if (q5_2 === 'yes') riskScore += 10;
+            
+            if (q5_3 === 'yes') riskScore += 5;
+            
+            // Daily Habits contribution (0-10 points)
+            if (q6_1 === 'less-1') riskScore += 5;
+            else if (q6_1 === 'more-2') riskScore -= 3;
+            
+            if (q6_2 === 'less-6') riskScore += 5;
+            
+            if (q6_3 === 'yes') riskScore += 5;
+            
+            if (q6_4 === 'often') riskScore += 5;
+            else if (q6_4 === 'occasionally') riskScore += 2;
+            
+            // Cap at 100
+            riskScore = Math.max(0, Math.min(riskScore, 100));
+            
+            // Determine risk level
+            let riskLevel = '';
+            let riskColor = '';
+            if (riskScore < 20) {
+                riskLevel = 'Low Risk';
+                riskColor = 'green';
+            } else if (riskScore < 40) {
+                riskLevel = 'Moderate Risk';
+                riskColor = 'yellow';
+            } else if (riskScore < 60) {
+                riskLevel = 'High Risk';
+                riskColor = 'orange';
+            } else {
+                riskLevel = 'Very High Risk';
+                riskColor = 'red';
+            }
+            
+            // Show results
+            const resultsDiv = document.getElementById('obesity-results');
+            const resultsContent = document.getElementById('obesity-results-content');
+            
+            resultsContent.innerHTML = `
+                <div class="space-y-4">
+                    <div class="flex justify-between items-center p-4 bg-white rounded-xl">
+                        <span class="font-medium text-gray-700">BMI:</span>
+                        <span class="font-bold text-lg">${bmi.toFixed(1)}</span>
+                    </div>
+                    <div class="flex justify-between items-center p-4 bg-${bmiColor}-50 rounded-xl">
+                        <span class="font-medium text-gray-700">BMI Category:</span>
+                        <span class="font-bold text-lg text-${bmiColor}-600">${bmiCategory}</span>
+                    </div>
+                    <div class="flex justify-between items-center p-4 bg-white rounded-xl">
+                        <span class="font-medium text-gray-700">Risk Score:</span>
+                        <span class="font-bold text-lg">${riskScore}%</span>
+                    </div>
+                    <div class="flex justify-between items-center p-4 bg-${riskColor}-50 rounded-xl">
+                        <span class="font-medium text-gray-700">Risk Level:</span>
+                        <span class="font-bold text-lg text-${riskColor}-600">${riskLevel}</span>
+                    </div>
+                    <div class="mt-4 p-4 bg-blue-50 rounded-xl">
+                        <h5 class="font-semibold text-gray-900 mb-2">Recommendations:</h5>
+                        <ul class="text-sm text-gray-700 space-y-1">
+                            ${riskScore >= 40 ? '<li>• Consult a healthcare provider for personalized weight management plan</li>' : ''}
+                            ${riskScore >= 30 ? '<li>• Aim for at least 150 minutes of moderate-intensity exercise per week</li>' : ''}
+                            ${riskScore >= 20 ? '<li>• Adopt a balanced diet with more fruits, vegetables, and whole grains</li>' : ''}
+                            <li>• Limit sugary beverages and processed foods</li>
+                            <li>• Reduce sedentary time and increase daily movement</li>
+                            <li>• Maintain a healthy weight through diet and exercise</li>
+                            <li>• Get regular health check-ups</li>
+                        </ul>
+                    </div>
+                </div>
+            `;
+            
+            resultsDiv.classList.remove('hidden');
+            lucide.createIcons();
+            
+            showNotification('Assessment Complete', 'Your obesity risk assessment is ready', 'success');
+        }
+    </script>
+    <script src="{{ url_for('static', filename='chatbot.js') }}"></script>
+</body>
+</html>

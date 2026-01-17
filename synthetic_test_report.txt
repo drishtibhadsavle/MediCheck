@@ -1,0 +1,43 @@
+
+MediCheck Disease Prediction Model - Synthetic Test Results
+======================================================================
+
+TEST CONFIGURATION:
+- Total Test Cases: 85
+- Variations per Condition: 5
+- Symptom Variation Rate: 30%
+- Random Symptom Addition/Removal: 10%
+
+PERFORMANCE METRICS:
+- Accuracy:  0.9765 (97.65%)
+- Precision: 0.9804 (98.04%)
+- Recall (Sensitivity): 0.9765 (97.65%)
+- F1-Score:  0.9762 (97.62%)
+
+PREDICTION CONFIDENCE:
+- Mean: 0.5135
+- Median: 0.5800
+- Range: [0.2000, 0.7500]
+
+PREDICTION BREAKDOWN:
+- Correct Predictions: 83 (97.65%)
+- Incorrect Predictions: 2 (2.35%)
+
+ANALYSIS:
+======================================================================
+The model was tested on synthetic data with varied symptom descriptions
+to simulate real-world scenarios where patients might describe symptoms
+differently. This provides a more realistic assessment of the model's
+generalization capability compared to testing on the original training data.
+
+The results show STRONG performance with LOW confidence scores.
+
+The model demonstrates good generalization to varied symptom descriptions.
+
+RECOMMENDATIONS:
+======================================================================
+1. Collect more diverse training data with varied symptom descriptions
+2. Implement data augmentation techniques
+3. Consider using more advanced NLP techniques (e.g., word embeddings)
+4. Add confidence thresholds for clinical decision support
+5. Implement human-in-the-loop validation for low-confidence predictions

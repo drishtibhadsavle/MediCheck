@@ -1,0 +1,1502 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MediCheck - AI Symptom Checker</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='chatbot.css') }}">
+    <!-- Firebase SDK -->
+    <script type="module">
+        import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
+        import { getAuth, signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, getIdToken } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
+        import { getMessaging, getToken, onMessage } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-messaging.js';
+
+        // Firebase configuration will be loaded from backend
+        let firebaseApp = null;
+        let firebaseAuth = null;
+        let firebaseMessaging = null;
+        let firebaseConfig = null;
+
+        // Load Firebase config from backend
+        async function loadFirebaseConfig() {
+            try {
+                const response = await fetch('/api/firebase/config');
+                const data = await response.json();
+                
+                if (data.enabled && data.config) {
+                    firebaseConfig = data.config;
+                    
+                    // Initialize Firebase
+                    firebaseApp = initializeApp(firebaseConfig);
+                    firebaseAuth = getAuth(firebaseApp);
+                    
+                    // Initialize Messaging
+                    try {
+                        firebaseMessaging = getMessaging(firebaseApp);
+                        
+                        // Request notification permission and get token
+                        if ('Notification' in window) {
+                            await requestNotificationPermission();
+                        }
+                    } catch (e) {
+                        console.log('Firebase Messaging not available:', e);
+                    }
+                    
+                    // Listen for auth state changes
+                    onAuthStateChanged(firebaseAuth, async (user) => {
+                        if (user) {
+                            const idToken = await getIdToken(user);
+                            await firebaseLogin(idToken);
+                        }
+                    });
+                    
+                    // Listen for incoming messages
+                    if (firebaseMessaging) {
+                        onMessage(firebaseMessaging, (payload) => {
+                            showNotification(payload.notification.title, payload.notification.body);
+                        });
+                    }
+                    
+                    console.log('Firebase initialized successfully');
+                } else {
+                    console.log('Firebase is not enabled');
+                }
+            } catch (error) {
+                console.error('Error loading Firebase config:', error);
+            }
+        }
+
+        // Request notification permission
+        async function requestNotificationPermission() {
+            try {
+                const permission = await Notification.requestPermission();
+                if (permission === 'granted') {
+                    console.log('Notification permission granted');
+                    await getDeviceToken();
+                } else {
+                    console.log('Notification permission denied');
+                }
+            } catch (error) {
+                console.error('Error requesting notification permission:', error);
+            }
+        }
+
+        // Get device token
+        async function getDeviceToken() {
+            if (!firebaseMessaging || !firebaseConfig) return;
+            
+            try {
+                const token = await getToken(firebaseMessaging, {
+                    vapidKey: '{{ vapid_key }}'
+                });
+                
+                if (token) {
+                    // Send token to backend
+                    const user = firebaseAuth.currentUser;
+                    const firebaseUid = user ? user.uid : null;
+                    
+                    await fetch('/api/device-token', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ token, firebase_uid: firebaseUid })
+                    });
+                    
+                    console.log('Device token saved:', token);
+                }
+            } catch (error) {
+                console.error('Error getting device token:', error);
+            }
+        }
+
+        // Firebase login
+        async function firebaseLogin(idToken) {
+            try {
+                const response = await fetch('/api/firebase/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ idToken })
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    // Update UI with user info
+                    updateAuthUI(data);
+                }
+            } catch (error) {
+                console.error('Firebase login error:', error);
+            }
+        }
+
+        // Firebase Google login
+        async function firebaseGoogleLogin() {
+            if (!firebaseAuth) return;
+            
+            try {
+                const provider = new GoogleAuthProvider();
+                const result = await signInWithPopup(firebaseAuth, provider);
+                const idToken = await getIdToken(result.user);
+                await firebaseLogin(idToken);
+            } catch (error) {
+                console.error('Google login error:', error);
+                showNotification('Login Failed', 'Could not login with Google');
+            }
+        }
+
+        // Make functions available globally
+        window.firebaseGoogleLogin = firebaseGoogleLogin;
+        window.firebaseApp = firebaseApp;
+        window.firebaseAuth = firebaseAuth;
+        
+        // Load Firebase config on page load
+        loadFirebaseConfig();
+    </script>
+    <script>
+        // Google Translate Integration
+        let googleTranslateElementInitCalled = false;
+
+        function googleTranslateElementInit() {
+            if (googleTranslateElementInitCalled) return;
+            googleTranslateElementInitCalled = true;
+            
+            console.log('Initializing Google Translate...');
+            
+            new google.translate.TranslateElement({
+                pageLanguage: 'en',
+                includedLanguages: 'en,es,fr,de,it,pt,ru,zh,ja,ko,ar,hi,ta,te,bn,ml,mr,gu',
+                layout: google.translate.TranslateElement.InlineLayout.SIMPLE,
+                autoDisplay: false
+            }, 'google_translate_element');
+            
+            console.log('Google Translate initialized successfully');
+        }
+
+        function loadGoogleTranslate() {
+            if (document.getElementById('google_translate_script')) return;
+            
+            const script = document.createElement('script');
+            script.id = 'google_translate_script';
+            script.type = 'text/javascript';
+            script.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+            document.body.appendChild(script);
+        }
+
+        function changeLanguage(langCode) {
+            let retries = 0;
+            const maxRetries = 10;
+            const interval = setInterval(() => {
+                const selectElement = document.querySelector('.goog-te-combo');
+                if (selectElement) {
+                    selectElement.value = langCode;
+                    selectElement.dispatchEvent(new Event('change'));
+                    localStorage.setItem('selectedLanguage', langCode);
+                    clearInterval(interval);
+                    console.log('Language changed to:', langCode);
+                } else {
+                    retries++;
+                    if (retries >= maxRetries) {
+                        clearInterval(interval);
+                        console.error('Failed to find Google Translate element');
+                    }
+                }
+            }, 500);
+        }
+
+        function getSavedLanguage() {
+            return localStorage.getItem('selectedLanguage') || 'en';
+        }
+
+        function initTranslation() {
+            loadGoogleTranslate();
+            setTimeout(() => {
+                const savedLang = getSavedLanguage();
+                if (savedLang !== 'en') {
+                    console.log('Applying saved language:', savedLang);
+                    changeLanguage(savedLang);
+                }
+            }, 2000);
+        }
+
+        function hideGoogleTranslateWidget() {
+            const style = document.createElement('style');
+            style.innerHTML = `
+                .goog-te-banner-frame.skiptranslate { display: none !important; }
+                body { top: 0px !important; }
+                
+                /* Make Google Translate widget visible for debugging */
+                #google_translate_element {
+                    position: fixed !important;
+                    bottom: 20px !important;
+                    right: 20px !important;
+                    z-index: 9999 !important;
+                    background: white !important;
+                    padding: 15px !important;
+                    border: 3px solid #667eea !important;
+                    border-radius: 10px !important;
+                    box-shadow: 0 4px 20px rgba(0,0,0,0.3) !important;
+                    display: block !important;
+                }
+                
+                .goog-te-gadget {
+                    font-family: inherit !important;
+                    font-size: inherit !important;
+                }
+                
+                .goog-te-gadget .goog-te-combo {
+                    margin: 0 !important;
+                    padding: 8px 12px !important;
+                    border: 1px solid #d1d5db !important;
+                    border-radius: 8px !important;
+                    font-size: 14px !important;
+                    background: white !important;
+                    color: #374151 !important;
+                    min-width: 150px !important;
+                }
+            `;
+            document.head.appendChild(style);
+            
+            console.log('Google Translate widget styling applied');
+        }
+
+        function createLanguageSelector() {
+            const languages = [
+                { code: 'en', name: 'English', flag: '🇬🇧' },
+                { code: 'es', name: 'Español', flag: '🇪🇸' },
+                { code: 'fr', name: 'Français', flag: '🇫🇷' },
+                { code: 'de', name: 'Deutsch', flag: '🇩🇪' },
+                { code: 'it', name: 'Italiano', flag: '🇮🇹' },
+                { code: 'pt', name: 'Português', flag: '🇵🇹' },
+                { code: 'ru', name: 'Русский', flag: '🇷🇺' },
+                { code: 'zh', name: '中文', flag: '🇨🇳' },
+                { code: 'ja', name: '日本語', flag: '🇯🇵' },
+                { code: 'ko', name: '한국어', flag: '🇰🇷' },
+                { code: 'ar', name: 'العربية', flag: '🇸🇦' },
+                { code: 'hi', name: 'हिन्दी', flag: '🇮🇳' },
+                { code: 'mr', name: 'मराठी', flag: '🇮🇳' },
+                { code: 'gu', name: 'ગુજરાતી', flag: '🇮🇳' },
+                { code: 'bn', name: 'বাংলা', flag: '🇮🇳' },
+                { code: 'ta', name: 'தமிழ்', flag: '🇮🇳' },
+                { code: 'te', name: 'తెలుగు', flag: '🇮🇳' },
+                { code: 'ml', name: 'മലയാളം', flag: '🇮🇳' }
+            ];
+            
+            return `
+                <div class="relative">
+                    <button onclick="toggleLanguageDropdown()" 
+                            class="flex items-center space-x-2 px-4 py-2 bg-white rounded-lg border border-gray-200 hover:border-purple-300 transition shadow-sm">
+                        <span id="currentLanguageFlag">🇬🇧</span>
+                        <span id="currentLanguageName" class="text-sm font-medium text-gray-700">English</span>
+                        <i data-lucide="chevron-down" class="w-4 h-4 text-gray-500"></i>
+                    </button>
+                    
+                    <div id="languageDropdown" class="hidden absolute right-0 mt-2 w-64 bg-white rounded-xl shadow-2xl border border-gray-100 z-50 max-h-96 overflow-y-auto">
+                        <div class="p-2">
+                            ${languages.map(lang => `
+                                <button onclick="selectLanguage('${lang.code}', '${lang.name}', '${lang.flag}')"
+                                        class="w-full flex items-center space-x-3 px-3 py-2 rounded-lg hover:bg-purple-50 transition text-left">
+                                    <span class="text-2xl">${lang.flag}</span>
+                                    <span class="text-sm font-medium text-gray-700">${lang.name}</span>
+                                </button>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+                <div id="google_translate_element"></div>
+            `;
+        }
+
+        function toggleLanguageDropdown() {
+            const dropdown = document.getElementById('languageDropdown');
+            dropdown.classList.toggle('hidden');
+        }
+
+        function selectLanguage(code, name, flag) {
+            document.getElementById('currentLanguageFlag').textContent = flag;
+            document.getElementById('currentLanguageName').textContent = name;
+            document.getElementById('languageDropdown').classList.add('hidden');
+            changeLanguage(code);
+        }
+
+        document.addEventListener('click', function(event) {
+            const dropdown = document.getElementById('languageDropdown');
+            const button = event.target.closest('button');
+            if (dropdown && !dropdown.contains(event.target) && 
+                (!button || !button.onclick?.toString().includes('toggleLanguageDropdown'))) {
+                dropdown.classList.add('hidden');
+            }
+        });
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', () => {
+                initTranslation();
+                hideGoogleTranslateWidget();
+            });
+        } else {
+            initTranslation();
+            hideGoogleTranslateWidget();
+        }
+    </script>
+    <style>
+        @keyframes rotate {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+        
+        @keyframes fadeInUp {
+            from { opacity: 0; transform: translateY(30px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        
+        @keyframes pulse-glow {
+            0%, 100% { box-shadow: 0 0 20px rgba(147, 51, 234, 0.3); }
+            50% { box-shadow: 0 0 40px rgba(147, 51, 234, 0.6); }
+        }
+        
+        .symptom-wheel {
+            position: relative;
+            width: 800px;
+            height: 800px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            box-shadow: 0 25px 50px rgba(0,0,0,0.15);
+            transition: transform 0.3s ease;
+            margin: 0 auto;
+        }
+        
+        .symptom-wheel:hover {
+            transform: scale(1.02);
+        }
+        
+        .symptom-category {
+            position: absolute;
+            width: 120px;
+            height: 120px;
+            border-radius: 50%;
+            background: white;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+            text-align: center;
+            padding: 8px;
+            border: 3px solid transparent;
+            transform-origin: center center;
+            z-index: 1;
+        }
+        
+        .symptom-category:hover {
+            z-index: 10;
+            box-shadow: 0 15px 35px rgba(0,0,0,0.2);
+            border-color: rgba(147, 51, 234, 0.3);
+            transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y))) scale(1.15);
+        }
+        
+        .symptom-category.active {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            color: white;
+            z-index: 10;
+            border-color: white;
+            box-shadow: 0 20px 40px rgba(240, 147, 251, 0.4);
+            transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y))) scale(1.2);
+        }
+        
+        .symptom-item {
+            padding: 12px 16px;
+            margin: 6px;
+            background: #f8fafc;
+            border: 2px solid #e2e8f0;
+            border-radius: 25px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            font-size: 14px;
+            font-weight: 500;
+        }
+        
+        .symptom-item:hover {
+            background: #f1f5f9;
+            border-color: #cbd5e1;
+            transform: translateX(8px);
+        }
+        
+        .symptom-item.selected {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border-color: transparent;
+            transform: scale(1.05);
+        }
+        
+        .prediction-card {
+            transition: all 0.3s ease;
+            border: 2px solid transparent;
+        }
+        
+        .prediction-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+        }
+        
+        .prediction-card.top-prediction {
+            border-color: #10b981;
+            background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%);
+        }
+        
+        .animate-fadeInUp {
+            animation: fadeInUp 0.6s ease-out;
+        }
+        
+        .pulse-glow {
+            animation: pulse-glow 2s ease-in-out infinite;
+        }
+        
+        .glass-effect {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+        
+        .btn-gradient {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            transition: all 0.3s ease;
+        }
+        
+        .btn-gradient:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 15px 30px rgba(147, 51, 234, 0.4);
+        }
+        
+        .text-gradient {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+        
+        .feature-card {
+            transition: all 0.3s ease;
+        }
+        
+        .feature-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+        }
+        
+        .confidence-bar {
+            transition: width 1s ease-out;
+        }
+        
+        .explanation-item {
+            transition: all 0.2s ease;
+        }
+        
+        .explanation-item:hover {
+            background: #f8fafc;
+            transform: translateX(5px);
+        }
+    </style>
+</head>
+<body class="bg-gradient-to-br from-gray-50 to-gray-100 min-h-screen">
+    <!-- Header -->
+    <header class="bg-white shadow-lg sticky top-0 z-40">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between items-center h-20">
+                <div class="flex items-center space-x-4">
+                    <div class="w-12 h-12 bg-gradient-to-r from-purple-600 to-pink-600 rounded-xl flex items-center justify-center pulse-glow">
+                        <i data-lucide="heart-pulse" class="w-7 h-7 text-white"></i>
+                    </div>
+                    <div>
+                        <h1 class="text-2xl font-bold text-gray-900">MediCheck</h1>
+                        <p class="text-sm text-gray-600">AI Health Assistant</p>
+                    </div>
+                </div>
+                
+                <nav class="hidden md:flex items-center space-x-8">
+                    <a href="/" class="text-gray-600 hover:text-purple-600 font-medium transition">Home</a>
+                    <a href="/specialized-tests" class="text-gray-600 hover:text-purple-600 font-medium transition flex items-center">
+                        <i data-lucide="activity" class="w-4 h-4 inline mr-1"></i>
+                        Specialized Tests
+                    </a>
+                    <a href="#featuresSection" onclick="scrollToSection('featuresSection'); return false;" class="text-gray-600 hover:text-purple-600 font-medium transition">Features</a>
+                    <a href="#doctorsSection" onclick="scrollToSection('doctorsSection'); return false;" class="text-gray-600 hover:text-purple-600 font-medium transition">Doctors</a>
+                    <a href="#aboutSection" onclick="scrollToSection('aboutSection'); return false;" class="text-gray-600 hover:text-purple-600 font-medium transition">About</a>
+                </nav>
+                
+                <div class="flex items-center space-x-4">
+                    <!-- Language Selector -->
+                    <div id="languageSelector"></div>
+                    
+                    <div id="userInfo" class="hidden items-center space-x-3">
+                        <span id="userDisplay" class="text-gray-700 font-medium"></span>
+                        <button onclick="logout()" class="text-red-600 hover:text-red-700 font-medium transition">
+                            Logout
+                        </button>
+                    </div>
+                    <div id="authButtons" class="flex space-x-3">
+                        <button onclick="showLogin()" class="text-purple-600 hover:text-purple-700 font-medium px-4 py-2 border border-purple-600 rounded-lg hover:bg-purple-50 transition">
+                            Login
+                        </button>
+                        <button onclick="showRegister()" class="bg-purple-600 text-white px-6 py-2 rounded-lg font-medium hover:bg-purple-700 transition">
+                            Register
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+        <!-- Welcome Section -->
+        <div id="welcomeSection" class="text-center mb-12">
+            <h2 class="text-4xl md:text-5xl font-bold mb-6">
+                <span class="text-gradient">How are you feeling today?</span>
+            </h2>
+            <p class="text-xl text-gray-600 max-w-3xl mx-auto leading-relaxed">
+                Select your symptoms from our interactive wheel and get instant AI-powered health analysis with multiple predictions
+            </p>
+        </div>
+
+        <!-- Quick Health Assessment Section -->
+        <div class="mb-12">
+            <div class="grid md:grid-cols-2 gap-6 max-w-5xl mx-auto">
+                <!-- Diabetes Quick Check -->
+                <a href="/diabetes-test" class="bg-gradient-to-br from-blue-500 to-cyan-500 rounded-3xl p-8 text-white shadow-2xl hover:shadow-3xl transition transform hover:-translate-y-2 cursor-pointer block">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h3 class="text-2xl font-bold mb-2">Are you diabetic?</h3>
+                            <p class="text-blue-100 mb-4">Check your diabetes risk with our comprehensive assessment</p>
+                            <div class="flex items-center text-white font-semibold">
+                                <span>Start Assessment</span>
+                                <i data-lucide="arrow-right" class="w-5 h-5 ml-2"></i>
+                            </div>
+                        </div>
+                        <div class="w-20 h-20 bg-white/20 rounded-2xl flex items-center justify-center">
+                            <i data-lucide="droplets" class="w-10 h-10"></i>
+                        </div>
+                    </div>
+                </a>
+
+                <!-- Obesity Quick Check -->
+                <a href="/obesity-test" class="bg-gradient-to-br from-orange-500 to-red-500 rounded-3xl p-8 text-white shadow-2xl hover:shadow-3xl transition transform hover:-translate-y-2 cursor-pointer block">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h3 class="text-2xl font-bold mb-2">Check your obesity</h3>
+                            <p class="text-orange-100 mb-4">Evaluate your BMI and lifestyle factors for obesity risk</p>
+                            <div class="flex items-center text-white font-semibold">
+                                <span>Start Assessment</span>
+                                <i data-lucide="arrow-right" class="w-5 h-5 ml-2"></i>
+                            </div>
+                        </div>
+                        <div class="w-20 h-20 bg-white/20 rounded-2xl flex items-center justify-center">
+                            <i data-lucide="activity" class="w-10 h-10"></i>
+                        </div>
+                    </div>
+                </a>
+            </div>
+        </div>
+
+        <!-- Login/Register Modal -->
+        <div id="authModal" class="fixed inset-0 bg-black bg-opacity-50 hidden flex items-center justify-center z-50">
+            <div class="glass-effect rounded-2xl p-8 max-w-md w-full mx-4 animate-fadeInUp">
+                <div class="flex justify-between items-center mb-8">
+                    <h2 id="authTitle" class="text-3xl font-bold text-gray-900">Welcome Back</h2>
+                    <button onclick="closeAuthModal()" class="text-gray-500 hover:text-gray-700 transition">
+                        <i data-lucide="x" class="w-6 h-6"></i>
+                    </button>
+                </div>
+                
+                <form id="authForm" onsubmit="handleAuth(event)" class="space-y-6">
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Username</label>
+                        <input type="text" id="username" required 
+                               class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition">
+                    </div>
+                    
+                    <div id="emailDiv">
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Email</label>
+                        <input type="email" id="email" required 
+                               class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition">
+                    </div>
+                    
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Password</label>
+                        <input type="password" id="password" required 
+                               class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition">
+                    </div>
+                    
+                    <div id="userTypeDiv" class="hidden">
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Account Type</label>
+                        <select id="userType" class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition">
+                            <option value="patient">Patient</option>
+                            <option value="doctor">Doctor</option>
+                        </select>
+                    </div>
+                    
+                    <button type="submit" class="w-full btn-gradient text-white py-4 rounded-xl font-semibold text-lg hover:shadow-lg transition">
+                        <span id="authButtonText">Sign In</span>
+                    </button>
+                </form>
+                
+                <div class="mt-6 text-center">
+                    <button onclick="toggleAuthMode()" class="text-purple-600 hover:text-purple-700 font-medium">
+                        <span id="authToggleText">Don't have an account? Sign up</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Symptom Checker Section -->
+        <div id="symptomChecker" class="flex flex-col items-center space-y-12">
+            <!-- Large Symptom Wheel -->
+            <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-5xl">
+                <h3 class="text-2xl font-bold text-gray-900 mb-8 text-center flex items-center justify-center">
+                    <i data-lucide="activity" class="w-7 h-7 mr-3 text-purple-600"></i>
+                    Select Your Symptoms
+                </h3>
+                
+                <div class="flex justify-center mb-8">
+                    <div class="symptom-wheel">
+                        <!-- Center icon -->
+                        <div class="absolute inset-0 flex items-center justify-center">
+                            <div class="text-white text-center">
+                                <i data-lucide="heart" class="w-20 h-20 mx-auto mb-4"></i>
+                                <p class="text-lg font-medium px-6">Click categories to select symptoms</p>
+                            </div>
+                        </div>
+                        
+                        <!-- Category buttons positioned in a perfect circle -->
+                        <!-- 12 items evenly spaced at 30 degrees each, radius 280px from center -->
+                        <!-- Positions calculated: x = 280 * sin(angle), y = -280 * cos(angle) -->
+                        <div class="symptom-category" style="--base-x: 0px; --base-y: -280px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Skin & Hair')">
+                            🧴 Skin & Hair
+                        </div>
+                        <div class="symptom-category" style="--base-x: 140px; --base-y: -242px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Respiratory')">
+                            🫁 Respiratory
+                        </div>
+                        <div class="symptom-category" style="--base-x: 242px; --base-y: -140px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Fever & Infection')">
+                            🌡️ Fever
+                        </div>
+                        <div class="symptom-category" style="--base-x: 280px; --base-y: 0px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Gastrointestinal')">
+                            🍽️ Digestive
+                        </div>
+                        <div class="symptom-category" style="--base-x: 242px; --base-y: 140px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Liver & Metabolic')">
+                            💊 Liver
+                        </div>
+                        <div class="symptom-category" style="--base-x: 140px; --base-y: 242px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Musculoskeletal')">
+                            🦴 Bones
+                        </div>
+                        <div class="symptom-category" style="--base-x: 0px; --base-y: 280px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Neurological & Mental')">
+                            🧠 Brain
+                        </div>
+                        <div class="symptom-category" style="--base-x: -140px; --base-y: 242px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Cardiovascular')">
+                            ❤️ Heart
+                        </div>
+                        <div class="symptom-category" style="--base-x: -242px; --base-y: 140px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Urinary & Reproductive')">
+                            💧 Urinary
+                        </div>
+                        <div class="symptom-category" style="--base-x: -280px; --base-y: 0px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('ENT')">
+                            👁️ ENT
+                        </div>
+                        <div class="symptom-category" style="--base-x: -242px; --base-y: -140px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Fatigue & General')">
+                            😴 Fatigue
+                        </div>
+                        <div class="symptom-category" style="--base-x: -140px; --base-y: -242px; top: 50%; left: 50%; transform: translate(calc(-50% + var(--base-x)), calc(-50% + var(--base-y)));" onclick="selectCategory('Swelling & Fluid')">
+                            💧 Swelling
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Selected Symptoms -->
+                <div>
+                    <h4 class="font-bold text-gray-800 mb-4 text-lg">Selected Symptoms:</h4>
+                    <div id="selectedSymptoms" class="min-h-[80px] p-4 bg-gradient-to-r from-purple-50 to-pink-50 rounded-xl border-2 border-purple-100">
+                        <p class="text-gray-500 text-center">No symptoms selected</p>
+                    </div>
+                </div>
+                
+                <button onclick="analyzeSymptoms()" class="w-full btn-gradient text-white py-4 rounded-xl font-semibold text-lg hover:shadow-xl transition mt-6 flex items-center justify-center">
+                    <i data-lucide="search" class="w-6 h-6 mr-2"></i>
+                    Analyze Symptoms
+                </button>
+            </div>
+        </div>
+
+        <!-- Results Section Below -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 mt-12">
+            <!-- Multiple Prediction Results -->
+            <div id="predictionResults" class="bg-white rounded-3xl shadow-2xl p-8 hidden feature-card">
+                <h3 class="text-2xl font-bold text-gray-900 mb-6 flex items-center">
+                    <i data-lucide="brain" class="w-7 h-7 mr-3 text-purple-600"></i>
+                    AI Analysis Results
+                </h3>
+                
+                <div id="predictionsContainer" class="space-y-6">
+                    <!-- Multiple predictions will be populated here -->
+                </div>
+                
+                <!-- Satisfaction Feedback -->
+                <div id="satisfactionSection" class="mt-8 p-6 bg-gray-50 rounded-xl hidden">
+                    <h4 class="font-bold text-gray-900 mb-4">Are you satisfied with this prediction?</h4>
+                    <div class="flex space-x-4">
+                        <button onclick="submitSatisfaction(true)" class="flex-1 bg-green-500 text-white py-3 rounded-xl font-semibold hover:bg-green-600 transition">
+                            <i data-lucide="check-circle" class="w-5 h-5 inline mr-2"></i>
+                            Yes, it's helpful
+                        </button>
+                        <button onclick="submitSatisfaction(false)" class="flex-1 bg-red-500 text-white py-3 rounded-xl font-semibold hover:bg-red-600 transition">
+                            <i data-lucide="x-circle" class="w-5 h-5 inline mr-2"></i>
+                            Not satisfactory
+                        </button>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Doctor Consultation -->
+            <div id="doctorConsultation" class="bg-white rounded-3xl shadow-2xl p-8 hidden feature-card">
+                <h3 class="text-2xl font-bold text-gray-900 mb-6 flex items-center">
+                    <i data-lucide="users" class="w-7 h-7 mr-3 text-purple-600"></i>
+                    Consult a Doctor
+                </h3>
+                
+                <div id="doctorsContent" class="space-y-4">
+                    <!-- Doctors will be populated here -->
+                </div>
+            </div>
+        </div>
+
+        <!-- Features Section -->
+        <section id="featuresSection" class="py-16 mt-16">
+            <div class="text-center mb-12">
+                <h2 class="text-4xl md:text-5xl font-bold mb-4">
+                    <span class="text-gradient">Our Features</span>
+                </h2>
+                <p class="text-xl text-gray-600 max-w-3xl mx-auto">
+                    Discover the powerful tools that make MediCheck your trusted health companion
+                </p>
+            </div>
+            
+            <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-8 max-w-7xl mx-auto">
+                <div class="bg-white rounded-3xl shadow-xl p-8 hover:shadow-2xl transition feature-card">
+                    <div class="w-16 h-16 bg-gradient-to-br from-purple-500 to-pink-500 rounded-2xl flex items-center justify-center mb-6">
+                        <i data-lucide="brain" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold text-gray-900 mb-4">AI-Powered Analysis</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Advanced machine learning algorithms analyze your symptoms and provide accurate predictions with confidence scores.
+                    </p>
+                </div>
+                
+                <div class="bg-white rounded-3xl shadow-xl p-8 hover:shadow-2xl transition feature-card">
+                    <div class="w-16 h-16 bg-gradient-to-br from-blue-500 to-cyan-500 rounded-2xl flex items-center justify-center mb-6">
+                        <i data-lucide="activity" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold text-gray-900 mb-4">Interactive Symptom Wheel</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Easy-to-use visual interface with categorized symptoms for quick and intuitive symptom selection.
+                    </p>
+                </div>
+                
+                <div class="bg-white rounded-3xl shadow-xl p-8 hover:shadow-2xl transition feature-card">
+                    <div class="w-16 h-16 bg-gradient-to-br from-green-500 to-emerald-500 rounded-2xl flex items-center justify-center mb-6">
+                        <i data-lucide="users" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold text-gray-900 mb-4">Expert Doctor Network</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Connect with verified healthcare professionals and get personalized medical advice.
+                    </p>
+                </div>
+                
+                <div class="bg-white rounded-3xl shadow-xl p-8 hover:shadow-2xl transition feature-card">
+                    <div class="w-16 h-16 bg-gradient-to-br from-orange-500 to-red-500 rounded-2xl flex items-center justify-center mb-6">
+                        <i data-lucide="clipboard-check" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold text-gray-900 mb-4">Specialized Tests</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Comprehensive assessments for diabetes, obesity, and other health conditions with detailed reports.
+                    </p>
+                </div>
+                
+                <div class="bg-white rounded-3xl shadow-xl p-8 hover:shadow-2xl transition feature-card">
+                    <div class="w-16 h-16 bg-gradient-to-br from-indigo-500 to-purple-500 rounded-2xl flex items-center justify-center mb-6">
+                        <i data-lucide="shield-check" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold text-gray-900 mb-4">Secure & Private</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Your health data is encrypted and stored securely with complete privacy protection.
+                    </p>
+                </div>
+                
+                <div class="bg-white rounded-3xl shadow-xl p-8 hover:shadow-2xl transition feature-card">
+                    <div class="w-16 h-16 bg-gradient-to-br from-pink-500 to-rose-500 rounded-2xl flex items-center justify-center mb-6">
+                        <i data-lucide="bell" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold text-gray-900 mb-4">Real-time Notifications</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Get instant updates about your consultations, doctor responses, and important health reminders.
+                    </p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Doctors Section -->
+        <section id="doctorsSection" class="py-16 mt-16 bg-gradient-to-br from-purple-50 to-pink-50 rounded-3xl">
+            <div class="text-center mb-12">
+                <h2 class="text-4xl md:text-5xl font-bold mb-4">
+                    <span class="text-gradient">Our Expert Doctors</span>
+                </h2>
+                <p class="text-xl text-gray-600 max-w-3xl mx-auto">
+                    Connect with verified and experienced healthcare professionals
+                </p>
+            </div>
+            
+            <div id="doctorsGrid" class="grid md:grid-cols-2 lg:grid-cols-3 gap-8 max-w-7xl mx-auto px-4">
+                <!-- Doctors will be loaded here -->
+            </div>
+        </section>
+
+        <!-- About Section -->
+        <section id="aboutSection" class="py-16 mt-16">
+            <div class="max-w-4xl mx-auto">
+                <div class="text-center mb-12">
+                    <h2 class="text-4xl md:text-5xl font-bold mb-4">
+                        <span class="text-gradient">About MediCheck</span>
+                    </h2>
+                    <p class="text-xl text-gray-600">
+                        Your trusted AI-powered health companion
+                    </p>
+                </div>
+                
+                <div class="bg-white rounded-3xl shadow-xl p-8 md:p-12 space-y-8">
+                    <div>
+                        <h3 class="text-2xl font-bold text-gray-900 mb-4 flex items-center">
+                            <i data-lucide="heart" class="w-7 h-7 mr-3 text-purple-600"></i>
+                            Our Mission
+                        </h3>
+                        <p class="text-gray-600 leading-relaxed text-lg">
+                            MediCheck is dedicated to making healthcare more accessible and understandable. We combine cutting-edge AI technology with expert medical knowledge to help you understand your symptoms and connect with qualified healthcare professionals.
+                        </p>
+                    </div>
+                    
+                    <div>
+                        <h3 class="text-2xl font-bold text-gray-900 mb-4 flex items-center">
+                            <i data-lucide="target" class="w-7 h-7 mr-3 text-purple-600"></i>
+                            What We Offer
+                        </h3>
+                        <ul class="space-y-3 text-gray-600 text-lg">
+                            <li class="flex items-start">
+                                <i data-lucide="check-circle" class="w-5 h-5 mr-3 text-green-500 mt-1 flex-shrink-0"></i>
+                                <span>AI-powered symptom analysis with multiple condition predictions</span>
+                            </li>
+                            <li class="flex items-start">
+                                <i data-lucide="check-circle" class="w-5 h-5 mr-3 text-green-500 mt-1 flex-shrink-0"></i>
+                                <span>Interactive symptom selection with categorized medical conditions</span>
+                            </li>
+                            <li class="flex items-start">
+                                <i data-lucide="check-circle" class="w-5 h-5 mr-3 text-green-500 mt-1 flex-shrink-0"></i>
+                                <span>Direct consultation with verified doctors and specialists</span>
+                            </li>
+                            <li class="flex items-start">
+                                <i data-lucide="check-circle" class="w-5 h-5 mr-3 text-green-500 mt-1 flex-shrink-0"></i>
+                                <span>Specialized health assessments for diabetes, obesity, and more</span>
+                            </li>
+                            <li class="flex items-start">
+                                <i data-lucide="check-circle" class="w-5 h-5 mr-3 text-green-500 mt-1 flex-shrink-0"></i>
+                                <span>Secure and private health data management</span>
+                            </li>
+                        </ul>
+                    </div>
+                    
+                    <div>
+                        <h3 class="text-2xl font-bold text-gray-900 mb-4 flex items-center">
+                            <i data-lucide="info" class="w-7 h-7 mr-3 text-purple-600"></i>
+                            Important Disclaimer
+                        </h3>
+                        <p class="text-gray-600 leading-relaxed text-lg bg-yellow-50 border-l-4 border-yellow-400 p-4 rounded">
+                            <strong>Medical Disclaimer:</strong> MediCheck is designed for informational purposes only and is not a substitute for professional medical advice, diagnosis, or treatment. Always seek the advice of qualified healthcare providers with any questions you may have regarding a medical condition. Never disregard professional medical advice or delay in seeking it because of something you have read on this platform.
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Symptoms List Modal -->
+    <div id="symptomsModal" class="fixed inset-0 bg-black bg-opacity-50 hidden flex items-center justify-center z-50">
+        <div class="bg-white rounded-3xl p-8 max-w-4xl w-full mx-4 max-h-[80vh] overflow-y-auto animate-fadeInUp">
+            <div class="flex justify-between items-center mb-6">
+                <h3 id="categoryTitle" class="text-2xl font-bold text-gray-900">Select Symptoms</h3>
+                <button onclick="closeSymptomsModal()" class="text-gray-500 hover:text-gray-700 transition">
+                    <i data-lucide="x" class="w-6 h-6"></i>
+                </button>
+            </div>
+            
+            <div id="symptomsList" class="grid grid-cols-2 md:grid-cols-3 gap-4">
+                <!-- Symptoms will be populated here -->
+            </div>
+        </div>
+
+        <!-- Assigned Doctor Info -->
+        <div id="assignedDoctorInfo" class="hidden fixed top-24 right-8 z-40 animate-fadeInUp">
+            <!-- Content will be populated by JavaScript -->
+        </div>
+    </div>
+
+    <!-- Notification -->
+    <div id="notification" class="fixed top-24 right-8 hidden z-50 animate-fadeInUp">
+        <div class="bg-white rounded-xl shadow-2xl p-6 border-l-4 max-w-sm">
+            <div class="flex items-start">
+                <div id="notificationIcon"></div>
+                <div class="ml-4">
+                    <h4 id="notificationTitle" class="font-bold text-gray-900"></h4>
+                    <p id="notificationMessage" class="text-gray-600 text-sm mt-1"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentUser = null;
+        let selectedSymptoms = [];
+        let symptomsData = {};
+        let currentCategory = null;
+        let currentConsultationId = null;
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', function() {
+            lucide.createIcons();
+            loadSymptoms();
+            checkAuthStatus();
+            
+            // Initialize language selector
+            const languageSelector = document.getElementById('languageSelector');
+            if (languageSelector) {
+                languageSelector.innerHTML = createLanguageSelector();
+                lucide.createIcons();
+            }
+        });
+
+        function checkAuthStatus() {
+            const savedUser = localStorage.getItem('currentUser');
+            if (savedUser) {
+                currentUser = JSON.parse(savedUser);
+                updateUserInterface();
+            }
+        }
+
+        function updateUserInterface() {
+            const userInfo = document.getElementById('userInfo');
+            const authButtons = document.getElementById('authButtons');
+            const userDisplay = document.getElementById('userDisplay');
+            
+            if (currentUser) {
+                userInfo.classList.remove('hidden');
+                userInfo.classList.add('flex');
+                authButtons.classList.add('hidden');
+                userDisplay.textContent = currentUser.username;
+            } else {
+                userInfo.classList.add('hidden');
+                authButtons.classList.remove('hidden');
+            }
+        }
+
+        // Authentication functions
+        function showLogin() {
+            document.getElementById('authModal').classList.remove('hidden');
+            document.getElementById('authTitle').textContent = 'Welcome Back';
+            document.getElementById('authButtonText').textContent = 'Sign In';
+            document.getElementById('authToggleText').textContent = "Don't have an account? Sign up";
+            document.getElementById('userTypeDiv').classList.add('hidden');
+            document.getElementById('emailDiv').classList.remove('hidden');
+        }
+
+        function showRegister() {
+            document.getElementById('authModal').classList.remove('hidden');
+            document.getElementById('authTitle').textContent = 'Create Account';
+            document.getElementById('authButtonText').textContent = 'Sign Up';
+            document.getElementById('authToggleText').textContent = 'Already have an account? Sign in';
+            document.getElementById('userTypeDiv').classList.remove('hidden');
+            document.getElementById('emailDiv').classList.remove('hidden');
+        }
+
+        function closeAuthModal() {
+            document.getElementById('authModal').classList.add('hidden');
+            document.getElementById('authForm').reset();
+        }
+
+        function toggleAuthMode() {
+            const isLogin = document.getElementById('authTitle').textContent === 'Welcome Back';
+            if (isLogin) {
+                showRegister();
+            } else {
+                showLogin();
+            }
+        }
+
+        async function handleAuth(event) {
+            event.preventDefault();
+            const username = document.getElementById('username').value;
+            const email = document.getElementById('email').value;
+            const password = document.getElementById('password').value;
+            const userType = document.getElementById('userType')?.value || 'patient';
+            const isLogin = document.getElementById('authTitle').textContent === 'Welcome Back';
+
+            try {
+                const endpoint = isLogin ? '/api/login' : '/api/register';
+                const response = await fetch(`http://localhost:5002${endpoint}`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        username,
+                        email,
+                        password,
+                        user_type: userType
+                    })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    currentUser = data;
+                    localStorage.setItem('currentUser', JSON.stringify(currentUser));
+                    closeAuthModal();
+                    
+                    // Redirect doctors to doctor dashboard
+                    if (currentUser.user_type === 'doctor') {
+                        window.location.href = '/doctor';
+                    } else {
+                        updateUserInterface();
+                        showNotification(
+                            isLogin ? 'Login successful!' : 'Registration successful!',
+                            `Welcome ${currentUser.username}!`,
+                            'success'
+                        );
+                    }
+                } else {
+                    showNotification('Authentication Failed', data.error || 'Please try again', 'error');
+                }
+            } catch (error) {
+                showNotification('Network Error', 'Please check your connection', 'error');
+            }
+        }
+
+        function logout() {
+            currentUser = null;
+            localStorage.removeItem('currentUser');
+            updateUserInterface();
+            showNotification('Logged Out', 'You have been successfully logged out', 'success');
+        }
+
+        // Symptom selection functions
+        async function loadSymptoms() {
+            try {
+                const response = await fetch('http://localhost:5002/api/symptoms');
+                symptomsData = await response.json();
+            } catch (error) {
+                console.error('Error loading symptoms:', error);
+            }
+        }
+
+        function selectCategory(category) {
+            currentCategory = category;
+            
+            // Update active state
+            document.querySelectorAll('.symptom-category').forEach(cat => {
+                cat.classList.remove('active');
+            });
+            event.target.classList.add('active');
+            
+            // Show symptoms modal
+            showSymptomsModal(category);
+        }
+
+        function showSymptomsModal(category) {
+            document.getElementById('categoryTitle').textContent = `${category} Symptoms`;
+            const symptomsList = document.getElementById('symptomsList');
+            symptomsList.innerHTML = '';
+            
+            if (symptomsData[category]) {
+                symptomsData[category].forEach(symptom => {
+                    const symptomElement = document.createElement('div');
+                    symptomElement.className = 'symptom-item';
+                    symptomElement.textContent = symptom.name;
+                    symptomElement.onclick = () => toggleSymptom(symptom.name);
+                    
+                    if (selectedSymptoms.includes(symptom.name)) {
+                        symptomElement.classList.add('selected');
+                    }
+                    
+                    symptomsList.appendChild(symptomElement);
+                });
+            }
+            
+            document.getElementById('symptomsModal').classList.remove('hidden');
+        }
+
+        function closeSymptomsModal() {
+            document.getElementById('symptomsModal').classList.add('hidden');
+        }
+
+        function toggleSymptom(symptomName) {
+            const index = selectedSymptoms.indexOf(symptomName);
+            if (index > -1) {
+                selectedSymptoms.splice(index, 1);
+            } else {
+                selectedSymptoms.push(symptomName);
+            }
+            updateSelectedSymptomsDisplay();
+            
+            // Update modal display
+            event.target.classList.toggle('selected');
+        }
+
+        function updateSelectedSymptomsDisplay() {
+            const container = document.getElementById('selectedSymptoms');
+            if (selectedSymptoms.length === 0) {
+                container.innerHTML = '<p class="text-gray-500 text-center">No symptoms selected</p>';
+            } else {
+                container.innerHTML = selectedSymptoms.map(symptom => 
+                    `<span class="symptom-item selected">${symptom}</span>`
+                ).join('');
+            }
+        }
+
+        async function analyzeSymptoms() {
+            if (selectedSymptoms.length === 0) {
+                showNotification('No Symptoms', 'Please select at least one symptom', 'error');
+                return;
+            }
+
+            if (!currentUser) {
+                showNotification('Login Required', 'Please login to analyze symptoms', 'error');
+                showLogin();
+                return;
+            }
+
+            try {
+                const response = await fetch('http://localhost:5002/api/predict', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        symptoms: selectedSymptoms,
+                        user_id: currentUser.id
+                    })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    currentConsultationId = data.consultation_id;
+                    showMultiplePredictions(data);
+                    loadDoctors();
+                } else {
+                    showNotification('Analysis Failed', data.error || 'Please try again', 'error');
+                }
+            } catch (error) {
+                showNotification('Network Error', 'Please check your connection', 'error');
+            }
+        }
+
+        function showMultiplePredictions(data) {
+            const resultsDiv = document.getElementById('predictionResults');
+            const containerDiv = document.getElementById('predictionsContainer');
+            const satisfactionDiv = document.getElementById('satisfactionSection');
+            
+            containerDiv.innerHTML = data.predictions.map((prediction, index) => {
+                const explanation = data.explanations[index];
+                const isTopPrediction = index === 0;
+                const confidenceColor = prediction.confidence > 0.8 ? 'green' : prediction.confidence > 0.6 ? 'yellow' : 'red';
+                
+                return `
+                    <div class="prediction-card ${isTopPrediction ? 'top-prediction' : 'bg-gray-50'} p-6 rounded-2xl">
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="flex items-center">
+                                ${isTopPrediction ? '<div class="w-8 h-8 bg-green-500 rounded-full flex items-center justify-center text-white font-bold mr-3">1</div>' : ''}
+                                <h4 class="text-xl font-bold text-gray-900">${prediction.condition}</h4>
+                            </div>
+                            <span class="px-3 py-1 bg-${confidenceColor}-100 text-${confidenceColor}-800 rounded-full text-sm font-bold">
+                                ${prediction.confidence_percentage}
+                            </span>
+                        </div>
+                        
+                        ${isTopPrediction ? `
+                            <div class="mb-4">
+                                <div class="text-sm font-semibold text-gray-600 mb-2">Why this was predicted:</div>
+                                <div class="bg-white p-4 rounded-xl border border-green-200">
+                                    <p class="text-sm text-gray-700 mb-2">${explanation.primary_reason}</p>
+                                    <p class="text-sm text-green-700 font-medium">${explanation.key_indicators}</p>
+                                </div>
+                            </div>
+                        ` : ''}
+                        
+                        <div class="mb-4">
+                            <div class="text-sm font-semibold text-gray-600 mb-2">Confidence Level</div>
+                            <div class="w-full bg-gray-200 rounded-full h-3">
+                                <div class="bg-gradient-to-r from-purple-600 to-pink-600 h-3 rounded-full confidence-bar" 
+                                     style="width: ${prediction.confidence_percentage}"></div>
+                            </div>
+                        </div>
+                        
+                        <div class="text-sm text-gray-600">
+                            <strong>Matching symptoms:</strong> ${explanation.matching_symptoms.join(', ') || 'None'}
+                        </div>
+                        
+                        ${explanation.condition_info.description ? `
+                            <div class="mt-3 p-3 bg-blue-50 rounded-xl">
+                                <div class="text-sm font-medium text-blue-900 mb-1">About this condition:</div>
+                                <div class="text-xs text-blue-700">${explanation.condition_info.description}</div>
+                            </div>
+                        ` : ''}
+                    </div>
+                `;
+            }).join('');
+            
+            resultsDiv.classList.remove('hidden');
+            satisfactionDiv.classList.remove('hidden');
+            
+            // Animate confidence bars
+            setTimeout(() => {
+                document.querySelectorAll('.confidence-bar').forEach(bar => {
+                    bar.style.width = bar.style.width;
+                });
+            }, 100);
+            
+            lucide.createIcons();
+        }
+
+        // Scroll to section function
+        function scrollToSection(sectionId) {
+            const section = document.getElementById(sectionId);
+            if (section) {
+                // If it's the doctors section, load doctors first
+                if (sectionId === 'doctorsSection') {
+                    loadDoctorsForSection();
+                }
+                section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        }
+
+        async function loadDoctors() {
+            try {
+                const response = await fetch('http://localhost:5002/api/doctors');
+                const doctors = await response.json();
+                showDoctors(doctors);
+            } catch (error) {
+                console.error('Error loading doctors:', error);
+            }
+        }
+
+        async function loadDoctorsForSection() {
+            try {
+                const response = await fetch('http://localhost:5002/api/doctors');
+                const doctors = await response.json();
+                showDoctorsInGrid(doctors);
+            } catch (error) {
+                console.error('Error loading doctors:', error);
+            }
+        }
+
+        function showDoctorsInGrid(doctors) {
+            const doctorsGrid = document.getElementById('doctorsGrid');
+            if (!doctorsGrid) return;
+            
+            doctorsGrid.innerHTML = doctors.map(doctor => `
+                <div class="bg-white rounded-2xl shadow-lg p-6 hover:shadow-xl transition">
+                    <div class="flex items-center mb-4">
+                        <div class="w-16 h-16 bg-gradient-to-r from-purple-600 to-pink-600 rounded-full flex items-center justify-center text-white font-bold text-xl">
+                            ${doctor.name ? doctor.name.split(' ').map(n => n[0]).join('') : 'DR'}
+                        </div>
+                        <div class="ml-4">
+                            <h3 class="text-xl font-bold text-gray-900">${doctor.name || 'Dr. ' + doctor.specialization}</h3>
+                            <p class="text-purple-600">${doctor.specialization}</p>
+                        </div>
+                    </div>
+                    <div class="space-y-2 text-gray-600 mb-4">
+                        <p class="flex items-center text-sm">
+                            <i data-lucide="briefcase" class="w-4 h-4 mr-2"></i>
+                            ${doctor.experience_years || 'N/A'} years experience
+                        </p>
+                        <p class="flex items-center text-sm">
+                            <i data-lucide="graduation-cap" class="w-4 h-4 mr-2"></i>
+                            ${doctor.qualification || doctor.credentials || 'Medical Professional'}
+                        </p>
+                        <p class="flex items-center text-sm">
+                            <i data-lucide="building" class="w-4 h-4 mr-2"></i>
+                            ${doctor.hospital || 'Hospital'}
+                        </p>
+                        <p class="flex items-center text-sm">
+                            <i data-lucide="star" class="w-4 h-4 mr-2 text-yellow-400 fill-current"></i>
+                            ${doctor.rating || '4.5'} rating
+                        </p>
+                    </div>
+                    <div class="pt-4 border-t border-gray-200">
+                        <div class="text-2xl font-bold text-purple-600 mb-2">₹${doctor.consultation_fee || '500'}</div>
+                        <div class="text-sm text-gray-500 mb-3">Consultation Fee</div>
+                        <button onclick="consultDoctor(${doctor.id})" class="w-full bg-purple-600 text-white py-2 rounded-xl font-semibold hover:bg-purple-700 transition">
+                            Consult Now
+                        </button>
+                    </div>
+                </div>
+            `).join('');
+            
+            lucide.createIcons();
+        }
+
+        function showDoctors(doctors) {
+            const consultationDiv = document.getElementById('doctorConsultation');
+            const contentDiv = document.getElementById('doctorsContent');
+            
+            if (!consultationDiv || !contentDiv) return;
+            
+            contentDiv.innerHTML = doctors.map(doctor => `
+                <div class="border-2 border-gray-100 rounded-2xl p-6 hover:border-purple-200 hover:shadow-lg transition-all">
+                    <div class="flex items-start justify-between">
+                        <div class="flex-1">
+                            <h4 class="text-xl font-bold text-gray-900 mb-2">${doctor.name || 'Dr. ' + doctor.specialization}</h4>
+                            <p class="text-purple-600 font-semibold mb-4">${doctor.specialization}</p>
+                            <p class="text-sm text-gray-600 mb-2 font-medium">${doctor.credentials || doctor.qualification || ''}</p>
+                            <div class="space-y-2">
+                                <p class="text-sm text-gray-600 flex items-center">
+                                    <i data-lucide="briefcase" class="w-4 h-4 mr-2"></i>
+                                    ${doctor.experience_years || 'N/A'} years experience
+                                </p>
+                                <p class="text-sm text-gray-600 flex items-center">
+                                    <i data-lucide="building" class="w-4 h-4 mr-2"></i>
+                                    ${doctor.hospital || 'Hospital'}
+                                </p>
+                                <p class="text-sm text-gray-600 flex items-center">
+                                    <i data-lucide="star" class="w-4 h-4 mr-2 text-yellow-400 fill-current"></i>
+                                    ${doctor.rating || '4.5'} rating
+                                </p>
+                            </div>
+                        </div>
+                        <div class="text-right ml-6">
+                            <div class="text-2xl font-bold text-purple-600">₹${doctor.consultation_fee || '500'}</div>
+                            <div class="text-sm text-gray-500 mb-3">Consultation</div>
+                            <button onclick="consultDoctor(${doctor.id})" class="w-full bg-purple-600 text-white py-3 rounded-xl font-semibold hover:bg-purple-700 transition">
+                                Consult Now
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+            
+            consultationDiv.classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function submitSatisfaction(isSatisfactory) {
+            if (!currentConsultationId) return;
+            
+            // Hide satisfaction section
+            document.getElementById('satisfactionSection').classList.add('hidden');
+            
+            if (isSatisfactory) {
+                showNotification('Thank You!', 'Your feedback helps us improve our AI', 'success');
+            } else {
+                // Show doctor consultation section
+                document.getElementById('doctorConsultation').classList.remove('hidden');
+                showNotification('Consult a Doctor', 'Connect with a qualified healthcare professional', 'info');
+            }
+            
+            // Submit feedback
+            fetch(`http://localhost:5002/api/consultation/${currentConsultationId}/feedback`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    is_satisfactory: isSatisfactory,
+                    doctor_id: null
+                })
+            });
+        }
+
+        function consultDoctor(doctorId) {
+            if (!currentConsultationId) return;
+            
+            // Assign this specific doctor to the consultation
+            fetch(`http://localhost:5002/api/consultation/${currentConsultationId}/feedback`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    is_satisfactory: false,
+                    doctor_id: doctorId  // User selects specific doctor
+                })
+            })
+            .then(response => response.json())
+            .then(data => {
+                showNotification('Doctor Assigned!', `Your consultation has been assigned to the selected doctor. They will review your symptoms and AI prediction.`, 'success');
+                
+                // Hide doctor selection and show confirmation
+                document.getElementById('doctorConsultation').classList.add('hidden');
+                
+                // Show assigned doctor info
+                const assignedDoctorDiv = document.getElementById('assignedDoctorInfo');
+                assignedDoctorDiv.classList.remove('hidden');
+                assignedDoctorDiv.innerHTML = `
+                    <div class="bg-green-50 border-2 border-green-200 rounded-2xl p-6">
+                        <h4 class="text-xl font-bold text-green-900 mb-3">✅ Consultation Assigned</h4>
+                        <p class="text-green-700 mb-4">Your symptoms and AI prediction have been sent to the selected doctor for review.</p>
+                        <div class="bg-white rounded-xl p-4 border border-green-100">
+                            <p class="text-sm font-medium text-gray-900 mb-2">What happens next:</p>
+                            <ul class="text-sm text-gray-700 space-y-1">
+                                <li>• The doctor will review your symptoms and AI prediction</li>
+                                <li>• They will validate if the prediction is correct</li>
+                                <li>• You'll receive the doctor's professional opinion</li>
+                                <li>• The AI model will learn from the doctor's feedback</li>
+                            </ul>
+                        </div>
+                        <button onclick="window.location.reload()" class="mt-4 w-full bg-green-600 text-white py-3 rounded-xl font-semibold hover:bg-green-700 transition">
+                            Done
+                        </button>
+                    </div>
+                `;
+            })
+            .catch(error => {
+                console.error('Error assigning doctor:', error);
+                showNotification('Error', 'Failed to assign doctor. Please try again.', 'error');
+            });
+        }
+
+        function showNotification(title, message, type) {
+            const notification = document.getElementById('notification');
+            const titleEl = document.getElementById('notificationTitle');
+            const messageEl = document.getElementById('notificationMessage');
+            const iconEl = document.getElementById('notificationIcon');
+            
+            titleEl.textContent = title;
+            messageEl.textContent = message;
+            
+            // Set icon and border color based on type
+            if (type === 'success') {
+                iconEl.innerHTML = '<i data-lucide="check-circle" class="w-6 h-6 text-green-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-green-500 max-w-sm';
+            } else if (type === 'info') {
+                iconEl.innerHTML = '<i data-lucide="info" class="w-6 h-6 text-blue-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-blue-500 max-w-sm';
+            } else {
+                iconEl.innerHTML = '<i data-lucide="alert-circle" class="w-6 h-6 text-red-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-red-500 max-w-sm';
+            }
+            
+            notification.classList.remove('hidden');
+            lucide.createIcons();
+            
+            setTimeout(() => {
+                notification.classList.add('hidden');
+            }, 4000);
+        }
+    </script>
+    <script src="{{ url_for('static', filename='chatbot.js') }}"></script>
+</body>
+</html>
